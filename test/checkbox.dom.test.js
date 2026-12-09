@@ -1185,6 +1185,30 @@ test('clicking a row toggles its checkbox on and off', async () => {
   assert.equal(selectedCheckboxes(harness), 0, 'clicking it again deselects it')
 })
 
+test('clicking the checkbox itself ticks its session on and off', async () => {
+  const harness = await loadPlugin()
+  const first = mountRow(harness, SESSION_A)
+  mountRow(harness, SESSION_B)
+
+  selectRow(harness).element.props.onSelect()
+  await flush()
+
+  // The round box is a real hit target with `cursor: pointer`, and a click that
+  // lands on it must be handled by the box itself: the document capture handler
+  // deliberately skips plugin-drawn elements, and an unhandled click would bubble
+  // to the host row and open the session instead of ticking it.
+  const box = first.querySelector('.dsdel-check')
+  assert.ok(box, 'the row carries the checkbox')
+
+  box.fire('click')
+  await flush()
+  assert.equal(selectedCheckboxes(harness), 1, 'ticking the box selects its session')
+
+  box.fire('click')
+  await flush()
+  assert.equal(selectedCheckboxes(harness), 0, 'ticking it again deselects it')
+})
+
 test('leaving multi-select strips every checkbox', async () => {
   const harness = await loadPlugin()
   mountRow(harness, SESSION_A)

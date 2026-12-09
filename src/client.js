@@ -1555,6 +1555,18 @@ window.__ModuleLoader__.load({
             check = document.createElement('span')
             check.className = DEL_CHECK
             check.setAttribute('data-dsh-delete-session', 'check')
+            // The box is its own click target: the document capture handler
+            // deliberately skips plugin-drawn elements, and without a handler
+            // here a click aimed at the box fell through to the row and opened
+            // the session instead of ticking it. The handler reads the row id
+            // at click time, so a reused box on a changed row still ticks.
+            check.addEventListener('click', (event) => {
+              if (!state.selecting) return
+              if (event && typeof event.preventDefault === 'function') event.preventDefault()
+              if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+              const rowId = sessionIdFromRow(check.parentElement)
+              if (rowId !== null) toggleSelect(rowId)
+            })
             row.insertBefore(check, row.firstChild)
           }
           check.classList.toggle('dsdel-check-on', state.selected.has(id))
