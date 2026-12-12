@@ -1849,12 +1849,6 @@ function isLoopbackAddress(address) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1' || address.startsWith('127.')
 }
 
-function isLocalHostHeader(host) {
-  if (typeof host !== 'string' || host.length === 0) return false
-  const name = host.split(':')[0].replace(/^\[|\]$/g, '').toLowerCase()
-  return name === 'localhost' || name === '127.0.0.1' || name === '::1'
-}
-
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
@@ -1877,20 +1871,86 @@ function readBody(req) {
   })
 }
 
-// Destructive local endpoint: loopback socket, loopback Host header, and a
-// same-origin check when the browser sends Origin. Tunneled or LAN clients
-// get 403 before any session data is touched.
-function guard(req, res) {
-  if (!isLoopbackAddress(req.socket && req.socket.remoteAddress)) {
-    sendJson(res, 403, { ok: false, code: 'forbidden', error: 'loopback only' })
-    return false
+/** The hostname half of a Host:port authority, lowercased, without IPv6 brackets. */
+function hostNameOf(host) {
+  if (typeof host !== 'string' || host.length === 0) return ''
+  const trimmed = host.trim()
+  // A bracketed IPv6 authority is [::1]:3080, where a plain split(':') would take
+  // the opening bracket as the hostname.
+  if (trimmed.startsWith('[')) {
+    const end = trimmed.indexOf(']')
+    if (end > 0) return trimmed.slice(1, end).toLowerCase()
   }
+  return trimmed.split(':')[0].toLowerCase()
+}
+
+/** A trustedHosts entry is a bare authority: host, or host:port. */
+function matchesTrustedHost(hostName, hostPort, trustedHosts) {
+  if (!Array.isArray(trustedHosts) || trustedHosts.length === 0) return false
+  const name = String(hostName || '').toLowerCase()
+  const authority = String(hostPort || '').toLowerCase()
+  for (const entry of trustedHosts) {
+    if (typeof entry !== 'string' || entry.length === 0) continue
+    const wanted = entry.toLowerCase()
+    // A port-less entry matches the hostname on any port; an entry with a port
+    // has to match the whole authority.
+    if (wanted.includes(':') ? wanted === authority : wanted === name) return true
+  }
+  return false
+}
+
+/**
+ * Whether the Host header names something this listener answers to.
+ *
+ * Mirrors the fence the DSH connection service already applies: loopback, the
+ * address the socket is actually bound to, or a declared trustedHosts authority.
+ * Checking only loopback here is what made delete answer 403 on a LAN or
+ * tunneled install where every other feature worked.
+ */
+function isAcceptableHost(host, socket, trustedHosts) {
+  const name = hostNameOf(host)
+  if (name === '') return false
+  if (name === 'localhost' || name === '127.0.0.1' || name === '::1') return true
+  const local = socket !== null && socket !== undefined && typeof socket.localAddress === 'string'
+    ? socket.localAddress.toLowerCase()
+    : ''
+  if (local !== '' && (local === name || local === '::ffff:' + name)) return true
+  return matchesTrustedHost(name, host, trustedHosts)
+}
+
+/** The connection service trustedHosts list, or an empty list on hosts that lack it. */
+function resolveTrustedHosts(ctx) {
+  try {
+    const connection = typeof ctx.get === 'function' ? ctx.get('connection') : null
+    const list = connection === null || connection === undefined ? null : connection.trustedHosts
+    if (!Array.isArray(list)) return []
+    return list.filter((entry) => typeof entry === 'string' && entry.length > 0)
+  } catch (error) {
+    return []
+  }
+}
+
+/**
+ * Destructive endpoint. Three fences, and only the last one is ours.
+ *
+ *  1. Host must be one the listener answers to (see isAcceptableHost) - the same
+ *     rule the DSH connection service enforces, so a LAN install works.
+ *  2. When the browser sends Origin, it must equal Host. This, not the address
+ *     check, is what stops another site from deleting sessions.
+ *  3. A request with no Origin cannot come from a page, so it is a script or a
+ *     proxy. Those are allowed from loopback only - otherwise anything that can
+ *     reach the port could wipe sessions silently.
+ */
+function guard(req, res, trustedHosts) {
+  const socket = req.socket || {}
   const host = req.headers.host
-  if (!isLocalHostHeader(host)) {
+  const origin = req.headers.origin
+
+  if (!isAcceptableHost(host, socket, trustedHosts)) {
     sendJson(res, 403, { ok: false, code: 'forbidden', error: 'unexpected host' })
     return false
   }
-  const origin = req.headers.origin
+
   if (typeof origin === 'string' && origin.length > 0) {
     let originHost = null
     try {
@@ -1898,10 +1958,16 @@ function guard(req, res) {
     } catch {
       originHost = null
     }
-    if (originHost !== host) {
+    if (originHost === null || originHost.toLowerCase() !== String(host).toLowerCase()) {
       sendJson(res, 403, { ok: false, code: 'forbidden', error: 'cross-origin request' })
       return false
     }
+    return true
+  }
+
+  if (!isLoopbackAddress(socket.remoteAddress)) {
+    sendJson(res, 403, { ok: false, code: 'forbidden', error: 'local origin required' })
+    return false
   }
   return true
 }
@@ -1911,13 +1977,18 @@ function guard(req, res) {
 export function apply(ctx) {
   warmCompiledHelpers()
 
+  // Read once: the connection service is a singleton, and a route handler runs per
+  // request. A host that has no such service (older DSH) yields an empty list and
+  // falls back to loopback plus the socket's own bind address.
+  const trustedHosts = resolveTrustedHosts(ctx)
+
   const registerRoutes = (webServer, fiber) => {
     // Read-only scan: the dialog shows what a delete would move, before it does.
     fiber.effect(() => webServer.register({
       kind: 'exact',
       path: `${ROUTE_PREFIX}/artifacts`,
       handler: async (req, res) => {
-        if (!guard(req, res)) return
+        if (!guard(req, res, trustedHosts)) return
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, code: 'method', error: 'POST only' })
           return
@@ -1963,7 +2034,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: `${ROUTE_PREFIX}/delete-file`,
       handler: async (req, res) => {
-        if (!guard(req, res)) return
+        if (!guard(req, res, trustedHosts)) return
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, code: 'method', error: 'POST only' })
           return
@@ -2000,7 +2071,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: `${ROUTE_PREFIX}/pick`,
       handler: async (req, res) => {
-        if (!guard(req, res)) return
+        if (!guard(req, res, trustedHosts)) return
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, code: 'method', error: 'POST only' })
           return
@@ -2031,7 +2102,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: `${ROUTE_PREFIX}/reveal`,
       handler: async (req, res) => {
-        if (!guard(req, res)) return
+        if (!guard(req, res, trustedHosts)) return
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, code: 'method', error: 'POST only' })
           return
@@ -2071,7 +2142,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: `${ROUTE_PREFIX}/browse`,
       handler: async (req, res) => {
-        if (!guard(req, res)) return
+        if (!guard(req, res, trustedHosts)) return
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, code: 'method', error: 'POST only' })
           return
@@ -2102,7 +2173,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: `${ROUTE_PREFIX}/children`,
       handler: async (req, res) => {
-        if (!guard(req, res)) return
+        if (!guard(req, res, trustedHosts)) return
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, code: 'method', error: 'POST only' })
           return
@@ -2134,7 +2205,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: `${ROUTE_PREFIX}/delete`,
       handler: async (req, res) => {
-        if (!guard(req, res)) return
+        if (!guard(req, res, trustedHosts)) return
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, code: 'method', error: 'POST only' })
           return
@@ -2183,7 +2254,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: `${ROUTE_PREFIX}/delete-many`,
       handler: async (req, res) => {
-        if (!guard(req, res)) return
+        if (!guard(req, res, trustedHosts)) return
         if (req.method !== 'POST') {
           sendJson(res, 405, { ok: false, code: 'method', error: 'POST only' })
           return
@@ -2271,4 +2342,10 @@ export const internals = {
   toolTarget,
   trashCommandFor,
   warmCompiledHelpers,
+  // Routing fences are pure functions over a fake req/res, so they are testable
+  // offline - no DSH process, no socket, no browser.
+  guard,
+  isAcceptableHost,
+  matchesTrustedHost,
+  resolveTrustedHosts,
 }
