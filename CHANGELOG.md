@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.5.6-alpha.1
+## 0.5.6
 
-预发布：**修「删除会话提示 loopback only」（#8）**。
+**修「删除会话提示 loopback only」（#8）**。
 
 ### 问题
 
