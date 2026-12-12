@@ -17,8 +17,8 @@ const { classifyPaths, collectSessionPaths, planArtifacts, quarantineFiles, runQ
 const { claimQuarantineDirectory, freeDestination, identityKey, insidePath, listDirectories, resolveQuarantineRoot } = internals
 
 /** A real session id: runQuarantine validates the shape before touching anything. */
-const SESSION_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
-const SESSION_B = '0f8fad5b-d9cb-469f-a165-70867728950e'
+const SESSION_ID = '00000000-0000-4000-8000-000000000001'
+const SESSION_B = '00000000-0000-4000-8000-000000000002'
 
 // --- scratch trees ----------------------------------------------------------
 
@@ -1072,15 +1072,15 @@ test('a host that can list nothing yields no headers rather than throwing', asyn
 test('the child list carries a depth so nesting is visible in the dialog', () => {
   const headers = [
     header('session-parent'),
-    { ...child('session-child', 'session-parent'), cwd: 'E:\\work' },
-    { ...child('session-grandchild', 'session-child'), cwd: 'E:\\work' },
+    { ...child('session-child', 'session-parent'), cwd: 'X:\\work' },
+    { ...child('session-grandchild', 'session-child'), cwd: 'X:\\work' },
   ]
 
   const children = internals.describeChildren(headers, 'session-parent')
 
   assert.deepEqual(children, [
-    { id: 'session-child', depth: 1, cwd: 'E:\\work' },
-    { id: 'session-grandchild', depth: 2, cwd: 'E:\\work' },
+    { id: 'session-child', depth: 1, cwd: 'X:\\work' },
+    { id: 'session-grandchild', depth: 2, cwd: 'X:\\work' },
   ])
 })
 

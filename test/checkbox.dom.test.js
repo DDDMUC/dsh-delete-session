@@ -1726,21 +1726,21 @@ test('a typed save path is stored and sent with the scan and the delete', async 
   localStorage.setItem(OFF_KEY, '0')
   mountRow(harness, SESSION_A)
 
-  pageRootInput(harness).props.onChange({ target: { value: 'D:\\quarantine' } })
-  assert.equal(localStorage.getItem(ROOT_KEY), 'D:\\quarantine')
+  pageRootInput(harness).props.onChange({ target: { value: 'X:\\quarantine' } })
+  assert.equal(localStorage.getItem(ROOT_KEY), 'X:\\quarantine')
 
   const parts = await openArtifactDialog(harness)
-  assert.equal(artifactsBody(harness).root, 'D:\\quarantine', 'the scan knows where files would go')
+  assert.equal(artifactsBody(harness).root, 'X:\\quarantine', 'the scan knows where files would go')
 
   parts.confirm.props.onClick()
   await tick()
-  assert.equal(deleteBody(harness).root, 'D:\\quarantine', 'and so does the delete')
+  assert.equal(deleteBody(harness).root, 'X:\\quarantine', 'and so does the delete')
 })
 
 test('"use default" clears the stored path and omits it from the requests', async () => {
   const harness = await loadPlugin({ plan: PLAN })
   localStorage.setItem(OFF_KEY, '0')
-  localStorage.setItem(ROOT_KEY, 'D:\\quarantine')
+  localStorage.setItem(ROOT_KEY, 'X:\\quarantine')
   mountRow(harness, SESSION_A)
 
   pageRootReset(harness).props.onClick()
@@ -2310,8 +2310,8 @@ test('unchecking it switches both the sentence and the request to a hard delete'
 
 const SYNC_CHILDREN_KEY = 'dsh-delete-session:sync-children'
 const CHILDREN = [
-  { id: 'session-child-one', depth: 1, cwd: 'E:\\work' },
-  { id: 'session-child-two', depth: 2, cwd: 'E:\\work' },
+  { id: 'session-child-one', depth: 1, cwd: 'X:\\work' },
+  { id: 'session-child-two', depth: 2, cwd: 'X:\\work' },
 ]
 
 const childChecks = (harness) => {
