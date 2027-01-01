@@ -3194,13 +3194,24 @@ test('a button-shaped footer entry steps aside without hiding the bar itself', a
   // with neither `data-dsh-plugin` nor an `_entryRow` wrapper, so the two attribute
   // rules above never matched it and it overlapped the bar.
   //
-  // The slot has no wrapper layer: the renderer's outlet is
+  // Older hosts have no wrapper layer: the renderer's outlet is
   // `<div data-slot style="display:contents">` and the component is its direct
-  // child, which is what makes `> button` precise here.
+  // child, which is what makes `> button` precise there.
   assert.equal(
     css.includes('body.dsdel-selecting [data-slot="sidebar.footer.action"] > button:not([role="toolbar"]){display:none}'),
     true,
-    'button-shaped entries step aside',
+    'button-shaped entries step aside on hosts without entry wrappers',
+  )
+
+  // DSH 0.4.1-alpha.2 wraps every slot entry in `<div data-slot-item
+  // style="display:contents">`, so the entry is a grandchild of the slot and
+  // the direct-child rule above no longer reaches it: 收起面板列表 overlapped
+  // the bar again. The wrapper rule hides each wrapper child except a toolbar
+  // root, so our own bar (and relocate's, both role="toolbar") stays visible.
+  assert.equal(
+    css.includes('body.dsdel-selecting [data-slot="sidebar.footer.action"] [data-slot-item] > :not([role="toolbar"]){display:none!important}'),
+    true,
+    'wrapped slot entries step aside too, keeping toolbar roots',
   )
 
   // Without the `:not([role="toolbar"])` guard, any footer entry whose root is a

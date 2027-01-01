@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.9
+
+**修：多选时 dsh-declutter 的「收起面板列表」按钮又和底栏重叠。**
+
+DSH 0.4.1-alpha.2 把 `sidebar.footer.action` 的每个插槽条目包进 `<div data-slot-item style="display:contents">`，条目变成插槽的孙子节点，原来的 `> button:not([role="toolbar"])` 直接子选择器再也匹配不到它。
+
+- 新增规则：`body.dsdel-selecting [data-slot="sidebar.footer.action"] [data-slot-item] > :not([role="toolbar"]){display:none!important}`，隐藏插槽条目包装层里的非工具栏子节点；我们自己的底栏和 relocate 的底栏根节点都是 `role="toolbar"`，保持可见。
+- 旧的无包装层规则保留，兼容更早的宿主。
+- 补回归测试断言该规则存在。
+
 ## 0.5.8
 
 **侧边对话随父会话一起删；清理链对齐官方 delete。**

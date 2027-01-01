@@ -1110,6 +1110,13 @@ window.__ModuleLoader__.load({
       // The `:not([role="toolbar"])` guard is not decoration: this plugin's own
       // bar announces itself with role="toolbar", so an unguarded `> button`
       // would hide the bar itself if its root ever became a <button>.
+      // DSH 0.4.1-alpha.2 wraps every slot entry in a `<div data-slot-item style="display:contents">`
+      // wrapper. The entry is now a grandchild of the slot, so the direct-child
+      // rules above never see it and dsh-declutter's 收起面板列表 overlapped the bar
+      // again. Hide every child of an entry wrapper except a toolbar root: it
+      // covers button-, row- and div-shaped entries alike, and keeps our own bar
+      // (and relocate's, both root role="toolbar") visible.
+      'body.dsdel-selecting [data-slot="sidebar.footer.action"] [data-slot-item] > :not([role="toolbar"]){display:none!important}',
       'body.dsdel-selecting [data-slot="sidebar.footer.action"] > button:not([role="toolbar"]){display:none}',
       '.dsdel-drop{border:1px dashed var(--dsw-alias-border-l2,rgba(128,128,128,.4));border-radius:8px;color:var(--dsw-alias-label-secondary,inherit)}',
       '.dsdel-drop-over{border-color:var(--dsw-alias-state-error-primary,#e5484d);border-style:solid;background:rgba(229,72,77,.10);color:var(--dsw-alias-state-error-primary,#e5484d)}',
