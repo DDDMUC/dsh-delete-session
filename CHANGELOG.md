@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.8
+
+**侧边对话随父会话一起删；清理链对齐官方 delete。**
+
+- 删除集合包含 `origin: 'side'` 的侧边对话后代（与 subagent 一样按 `parentSession` 递归）；普通 fork / rewind 仍保留。
+- 删除前广播 `workspace/session-stop`，删除后广播 `workspace/session-deleted`（只含真正删掉的 id）：schedule 插件据此停止并移除绑定定时任务，session controller / host-runner / worktree 等随之清理。
+- 删除后从 workspace 的 archive/pin 集合中移除这些 id（`unarchiveSession` / `unpinSession`）。
+- 对话框与设置页文案更新：子会话包含子代理与侧边对话；绑定到被删会话的定时任务会一并删除。
+- README 修正「同时删除子会话」默认值（代码默认开，之前表格写关）。
+
 ## 0.5.7
 
 **隐私：测试夹具不再借用真实盘符与真实格式的 UUID。**

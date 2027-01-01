@@ -24,7 +24,8 @@ DSH 侧边栏的会话菜单只有**重命名 / 分叉 / 归档**——归档只
 - **删除至系统回收站（默认开）** —— 会话日志、工作区记账与投影缓存一并进**系统回收站**：Windows 回收站、macOS 废纸篓、Linux 的 `gio trash`。删错了从回收站还原即可。设置页可以关掉它，关掉后就是**直接从硬盘移除，不可恢复**
 - **对话框文案跟随开关** —— 勾选时写「并放进系统回收站」，取消勾选时写「永久删除…不可恢复」。你看到的永远是你实际会得到的
 - **风险确认** —— 每次删除弹出确认对话框，显示会话标题与 ID。要不要弹这个框**只在设置页改**，弹窗里没有快捷勾选；**按住 Shift 点击**可以临时强制弹窗
-- **子会话一起删** —— 子代理是**独立会话**（独立目录、独立日志），父会话删掉后它们会变成孤儿留在磁盘上。现在删除对话时会处理它派生的子会话：设置里勾选「同时删除子会话」就一起删；不勾选则弹窗列出子会话，由你勾选要删哪些（默认全选）
+- **子会话一起删** —— 子代理和侧边对话都是**独立会话**（独立目录、独立日志），父会话删掉后它们会变成孤儿留在磁盘上。现在删除对话时会处理它派生的子会话与侧边对话：默认「同时删除子会话」开启，一起删掉；关掉后弹窗列出子会话/侧边对话，由你勾选要删哪些（默认全选）
+- **清理链与官方 delete 对齐** —— 删除完成后从 workspace 的 archive/pin 集合里移除这些会话，并广播 `workspace/session-deleted`；绑定到被删会话的定时任务会在删除前停止、删除后一并移除，会话列表、宿主缓存与 worktree 也会跟着清理
 - **多选批量删除** —— 会话菜单「多选」进入选择模式：勾选多行后，侧边栏页脚那一行（官方 `sidebar.footer.action` 槽位）会出现操作条（「已选 N 个 / 取消 / 删除」），位置由宿主排列，退出选择模式即消失；点删除立即批量执行，被选中的行乐观隐藏、操作条实时显示进度，客户端 6 路并发、工作区记账串行；失败的行恢复显示并保持选中，方便重试；Esc 退出
 - **产出文件隔离（可选，默认关闭）** —— 打开后，删除会话时还能把这个对话在工作目录里产出的文件**移进隔离夹**，而不是直接删掉；范围可选「仅新建」或「新建的和改过的」，模式可选「全部直接隔离」或「先列清单由你勾选」
 - **跳过 git 仓库内的文件（默认开）** —— 在项目里干过活的对话，产出文件里往往就是项目源码。开启后仓库内的文件一律不碰，避免删一个对话把项目搬空
@@ -69,7 +70,7 @@ dsh plugin --profile web add github:DDDMUC/dsh-delete-session
 | 产出文件默认全部进隔离夹 | 关 | 关：先列清单由你勾选；开：整批自动移走，不列清单也不扫描 |
 | 范围：仅新建 / 新建的和改过的 | 仅新建 | 只动对话自己创建的文件，还是连它改写过的既有文件一起 |
 | **跳过 git 仓库内的文件** | **开** | 仓库内的文件一律不碰 |
-| **同时删除子会话** | **关** | 开：删对话时把它派生的子代理会话一起删掉。关：弹窗列出子会话，由你勾选 |
+| **同时删除子会话** | **开** | 开：删对话时把它派生的子代理会话和侧边对话一起删掉。关：弹窗列出子会话/侧边对话，由你勾选 |
 | 隔离夹保存位置 | 空（= `$DSH_HOME`） | 可手输、可点「选择文件夹…」调系统对话框、可点「打开」在资源管理器里定位 |
 
 产出文件的每一行右侧有两个按钮：**打开所在文件夹**（在资源管理器里定位）和**删除这个文件**（去向跟随「删除至回收站」开关，开则进回收站，关则直接删除）。删除只对本次扫描列出的路径有效，请求里写别的路径会被宿主拒绝。
@@ -238,6 +239,8 @@ This plugin puts **Delete** back where you already click: the session row's `...
 - **Delete to the system trash (on by default)** — the session log, workspace accounting and projection cache go to the **system trash**: the Windows Recycle Bin, the macOS Trash, or `gio trash` on Linux. A wrong click is restored from the trash. The settings page can turn it off, and then the delete removes the files from the disk for good
 - **The sentence matches the switch** — checked says "…and puts them in the system trash"; unchecked says "permanently deletes… cannot be undone". What you read is what you get
 - **Confirmation dialog** — shows the session title and id. Whether a delete asks is changed on the plugin page only, never from the dialog; Shift-click forces the dialog back
+- **Child sessions come along** — subagent sessions and side conversations are separate sessions (own directory, own log) and would be orphaned on disk. By default "Delete child sessions too" is on and they go with the conversation; turn it off and the dialog lists them (subagents and side conversations) for you to tick (all ticked by default)
+- **Cleanup matches the official delete** — after deletion the ids are removed from the workspace archive and pin sets, and `workspace/session-deleted` is broadcast; scheduled tasks bound to the deleted sessions are stopped first and removed with them, and the session list, host caches and worktree clean up too
 - **Multi-select batch delete** — enter selection mode from the session menu, tick rows, then Delete: rows hide optimistically, the bar reports progress, six requests run in parallel while workspace accounting stays serial, failures come back visible and still selected, Esc leaves
 - **Produced-file quarantine (optional, off by default)** — when enabled, a delete also moves the files this conversation produced in its working directory into a quarantine folder instead of destroying them. Scope: files it created, or those plus files it rewrote. Mode: list them for you to tick, or move the whole set
 - **Skip files inside git repositories (on by default)** — a conversation that worked in a project produces that project's source. With this on, nothing inside a repository is touched
@@ -280,6 +283,7 @@ Plugin manager → dsh-delete-session:
 | Move every produced file automatically | Off | Off lists them for you to tick; on moves the whole set with no listing and no scan |
 | Scope: created only / created and changed | created only | Whether files this conversation rewrote are included |
 | **Skip files inside git repositories** | **On** | Nothing inside a repository is touched |
+| **Delete child sessions too** | **On** | On: a delete also removes the subagent sessions and side conversations it spawned. Off: the dialog lists them and you tick the ones to delete |
 | Quarantine folder | empty (= `$DSH_HOME`) | Typed, chosen with the system folder dialog, or opened in the file manager |
 
 ### Where the files go

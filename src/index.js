@@ -114,9 +114,11 @@ async function listSessionHeaders(ctx) {
 }
 
 /**
- * Every descendant of one session, breadth first. A subagent is a session of
- * its own — its own directory and its own log — linked only by `parentSession`,
- * so a delete that ignores the link leaves orphans behind.
+ * Every descendant of one session, breadth first. Subagents and side
+ * conversations are sessions of their own — their own directory and their own
+ * log — linked only by `parentSession`, so a delete that ignores the link
+ * leaves orphans behind. Ordinary forks and rewinds are separate conversations
+ * and stay out of the set.
  *
  * @param headers - the host session headers.
  * @param sessionId - the session being deleted.
@@ -126,10 +128,10 @@ function collectDescendants(headers, sessionId) {
   const byParent = new Map()
   for (const header of headers) {
     if (typeof header.parentSession !== 'string') continue
-    // Only subagents belong to a parent. A fork records where it branched from,
-    // but it is a conversation of its own and the user can open it like any other:
-    // sweeping those up deletes work nobody asked to delete.
-    if (header.origin !== 'subagent') continue
+    // Subagents and side conversations belong to their parent. A fork records
+    // where it branched from, but it is a conversation of its own and the user
+    // can open it like any other: sweeping those up deletes work nobody asked to delete.
+    if (header.origin !== 'subagent' && header.origin !== 'side') continue
     const key = bareSessionId(header.parentSession)
     const list = byParent.get(key)
     if (list === undefined) byParent.set(key, [header])
@@ -159,7 +161,7 @@ function collectOrphans(headers) {
   const present = new Set(headers.map((entry) => bareSessionId(entry.id)))
   // Same rule as the descendant walk: a fork whose source is gone is still a
   // conversation of its own, not an abandoned child.
-  return headers.filter((entry) => entry.origin === 'subagent'
+  return headers.filter((entry) => (entry.origin === 'subagent' || entry.origin === 'side')
     && typeof entry.parentSession === 'string'
     && !present.has(bareSessionId(entry.parentSession)))
 }
@@ -766,10 +768,88 @@ async function detachFromWorkspace(ctx, sessionId) {
   } catch {
     // private map absent on this version
   }
+  // The registry-global archive and pin sets hold ids independently of
+  // workspace membership. Drop every spelling this session can be stored
+  // under, the same way the official workspace deletion forgets a session.
+  for (const variant of variants) {
+    try {
+      if (typeof workspace.unarchiveSession === 'function') await workspace.unarchiveSession(variant)
+    } catch {
+      // best effort: the session is gone either way
+    }
+    try {
+      if (typeof workspace.unpinSession === 'function') await workspace.unpinSession(variant)
+    } catch {
+      // best effort: the session is gone either way
+    }
+  }
   return touched
 }
 
 // --- core delete -------------------------------------------------------------
+
+/**
+ * The child ids a delete request actually takes along: valid session ids that
+ * are not the root itself, de-duplicated by their bare uuid. The same list is
+ * used to stop work, retire files and announce the deletion, so the three
+ * phases can never disagree about what is being deleted.
+ */
+function requestedChildIds(sessionId, options) {
+  const raw = options !== undefined && options !== null && Array.isArray(options.childSessionIds)
+    ? options.childSessionIds
+    : []
+  const root = bareSessionId(sessionId)
+  const seen = new Set()
+  const ids = []
+  for (const id of raw) {
+    if (typeof id !== 'string' || !SESSION_ID_RE.test(id)) continue
+    const key = bareSessionId(id)
+    if (key === root || seen.has(key)) continue
+    seen.add(key)
+    ids.push(id)
+  }
+  return ids
+}
+
+const WORKSPACE_EVENT_TIMEOUT_MS = 3000
+
+/**
+ * Dispatch one of the host's workspace lifecycle events. Official deletion
+ * dispatches these same events and the consumers (schedule, session list,
+ * host-runner caches, worktree) clean up from them. A listener that throws or
+ * hangs must never make a deletion that already removed the files look failed.
+ */
+async function emitWorkspaceEvent(ctx, event, sessionIds, timeoutMs = WORKSPACE_EVENT_TIMEOUT_MS) {
+  if (!ctx || typeof ctx.parallel !== 'function' || !Array.isArray(sessionIds)) return
+  const unique = [...new Set(sessionIds.filter((id) => typeof id === 'string' && id !== ''))]
+  if (unique.length === 0) return
+  let timer
+  try {
+    const pending = Promise.resolve(ctx.parallel(event, { sessionIds: unique }))
+    if (timeoutMs > 0) {
+      await Promise.race([
+        pending,
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, timeoutMs)
+          if (typeof timer.unref === 'function') timer.unref()
+        }),
+      ])
+    } else {
+      await pending
+    }
+  } catch (error) {
+    try {
+      const logger = ctx.logger
+      if (logger && typeof logger.warn === 'function') {
+        logger.warn('dsh-delete-session: ' + event + ' listeners failed: ' + String((error && error.message) || error))
+      }
+    } catch {
+      // logging is best effort
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 /**
  * Phase 1 - stop everything that writes to a session and flush its log.
@@ -796,11 +876,7 @@ async function requireWritable(ctx, sessionId) {
  */
 async function retireSession(ctx, sessionId, options, stopResult) {
   const recycle = options === undefined || options === null || options.recycle !== false
-  const childSessionIds = options !== undefined && options !== null && Array.isArray(options.childSessionIds)
-    ? options.childSessionIds
-      .filter((id) => typeof id === 'string' && SESSION_ID_RE.test(id))
-      .filter((id) => bareSessionId(id) !== bareSessionId(sessionId))
-    : []
+  const childSessionIds = requestedChildIds(sessionId, options)
   const flushed = stopResult !== undefined && stopResult !== null && stopResult.flushed === true
   const detached = stopResult !== undefined && stopResult !== null && stopResult.detached === true
 
@@ -850,7 +926,13 @@ async function retireSession(ctx, sessionId, options, stopResult) {
     }
   }
 
-  return { removed, caches, workspaceDetached, children }
+  const goneChildren = children
+    .filter((child) => child.skipped === undefined && child.error === undefined)
+    .map((child) => child.id)
+  const gone = [sessionId, ...goneChildren]
+  await emitWorkspaceEvent(ctx, 'workspace/session-deleted', gone)
+
+  return { removed, caches, workspaceDetached, children, gone }
 }
 
 /**
@@ -862,6 +944,10 @@ async function deleteSession(ctx, sessionId, options) {
   if (!SESSION_ID_RE.test(sessionId)) {
     throw new HttpError(400, 'invalid', 'invalid session id')
   }
+  const childSessionIds = requestedChildIds(sessionId, options)
+  // Stop work bound to the deletion set before anything is moved: schedule
+  // tasks, agents and other providers listen to this official event.
+  await emitWorkspaceEvent(ctx, 'workspace/session-stop', [sessionId, ...childSessionIds])
   const stopResult = await stopSession(ctx, sessionId)
   await requireWritable(ctx, sessionId)
   const result = await retireSession(ctx, sessionId, options, stopResult)
@@ -873,6 +959,7 @@ async function deleteSession(ctx, sessionId, options) {
     detached: stopResult.detached,
     workspaceDetached: result.workspaceDetached,
     children: result.children,
+    deletedSessionIds: result.gone,
   }
 }
 
@@ -897,6 +984,12 @@ async function deleteSessions(ctx, sessionIds, options) {
     if (SESSION_ID_RE.test(sessionId)) valid.push(sessionId)
     else rejected.push({ sessionId, ok: false, code: 'invalid', error: 'invalid session id' })
   }
+
+  // Stop bound work for the whole batch before the first file is touched.
+  // `requestedChildIds` filters per root; the event helper de-duplicates the
+  // combined list, so a session selected twice is stopped once.
+  const childIds = valid.flatMap((sessionId) => requestedChildIds(sessionId, options))
+  await emitWorkspaceEvent(ctx, 'workspace/session-stop', [...valid, ...childIds])
 
   // Phase 1: stop + flush. A failure here is that session's failure only.
   const stopped = new Map()
@@ -944,7 +1037,8 @@ async function deleteSessions(ctx, sessionIds, options) {
       })
       continue
     }
-    results.push({ sessionId, ok: true, removed: retired.get(sessionId).removed })
+    const done = retired.get(sessionId)
+    results.push({ sessionId, ok: true, removed: done.removed, deletedSessionIds: done.gone })
   }
 
   return [...results, ...rejected]

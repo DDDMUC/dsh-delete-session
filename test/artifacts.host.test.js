@@ -965,6 +965,8 @@ const header = (id) => ({ id })
 const child = (id, parentSession) => ({ id, parentSession, origin: 'subagent', delegationDepth: 1 })
 /** A fork: it records where it branched from, but it is a conversation of its own. */
 const fork = (id, parentSession) => ({ id, parentSession, isSeeded: true, delegationDepth: 0 })
+/** A side conversation: DSH marks these with `origin: 'side'` and links them to their source. */
+const side = (id, parentSession) => ({ id, parentSession, origin: 'side', isSeeded: true, delegationDepth: 0 })
 
 
 function fakeContext(services) {
@@ -1015,6 +1017,45 @@ test('a forked conversation is not a child of the conversation it branched from'
   const found = internals.collectDescendants(headers, 'session-parent')
 
   assert.deepEqual(found, [], 'a fork is a visible conversation, not a subagent')
+})
+
+test('a side conversation is a child of the conversation it branched from', () => {
+  const headers = [
+    header('session-parent'),
+    side('session-side', 'session-parent'),
+    child('session-side-child', 'session-side'),
+    fork('session-fork', 'session-parent'),
+  ]
+
+  const found = internals.collectDescendants(headers, 'session-parent')
+
+  assert.deepEqual(found.map((h) => h.id), ['session-side', 'session-side-child'],
+    'side conversations and their own subagents are part of the deletion set; a fork stays out')
+})
+
+test('a side conversation is offered in the dialog and can be ticked', () => {
+  const headers = [
+    header('session-parent'),
+    side('session-side', 'session-parent'),
+    fork('session-fork', 'session-parent'),
+  ]
+
+  const listed = internals.describeChildren(headers, 'session-parent')
+  assert.deepEqual(listed.map((c) => c.id), ['session-side'])
+
+  const picked = internals.selectChildDeletes(headers, 'session-parent', ['session-side', 'session-fork'])
+  assert.deepEqual(picked, ['session-side'], 'a side conversation can be picked; a fork still cannot')
+})
+
+test('a side conversation whose source is gone is an orphan too', () => {
+  const headers = [
+    header('session-kept'),
+    side('session-side-orphan', 'session-deleted-long-ago'),
+  ]
+
+  const orphans = internals.collectOrphans(headers)
+
+  assert.deepEqual(orphans.map((h) => h.id), ['session-side-orphan'])
 })
 
 test('a fork is never offered in the dialog, so it can never be ticked', () => {
@@ -1233,6 +1274,100 @@ test('a child that is still open is left alone and reported as skipped', async (
   assert.equal(fs.existsSync(parent.dir), false, 'the parent still goes')
   assert.equal(fs.existsSync(child.dir), true, 'a busy child is not deleted under its writer')
   assert.equal(result.children[0].skipped, 'busy', 'and the report says why')
+})
+
+test('a delete stops the whole set first, then announces it gone and clears archive/pin', async () => {
+  const parent = plantSession(PARENT_ID)
+  const child = plantSession(CHILD_ID)
+  const events = []
+  const archived = []
+  const pinned = []
+  const ctx = {
+    get(name) {
+      if (name === 'sessionPersistence') {
+        return {
+          open: async () => ({ close: async () => {} }),
+          stat: async () => undefined,
+        }
+      }
+      if (name === 'workspaceRegistry') {
+        return {
+          list: () => [],
+          unarchiveSession: async (id) => { archived.push(id) },
+          unpinSession: async (id) => { pinned.push(id) },
+        }
+      }
+      return undefined
+    },
+    parallel: async (event, payload) => {
+      events.push({
+        event,
+        sessionIds: [...payload.sessionIds],
+        parentExists: fs.existsSync(parent.dir),
+        childExists: fs.existsSync(child.dir),
+      })
+      return []
+    },
+    logger: { warn: () => {} },
+  }
+
+  const result = await internals.deleteSession(ctx, PARENT_ID, { recycle: false, childSessionIds: [CHILD_ID] })
+
+  assert.deepEqual(events.map((e) => e.event), ['workspace/session-stop', 'workspace/session-deleted'])
+  assert.deepEqual(events[0].sessionIds, [PARENT_ID, CHILD_ID])
+  assert.equal(events[0].parentExists, true, 'work is stopped before the files move')
+  assert.equal(events[0].childExists, true, 'the child is stopped before anything moves')
+  assert.deepEqual(events[1].sessionIds, [PARENT_ID, CHILD_ID])
+  assert.equal(events[1].parentExists, false, 'the deletion is announced only after the files are gone')
+  assert.equal(events[1].childExists, false)
+  assert.deepEqual(result.deletedSessionIds, [PARENT_ID, CHILD_ID])
+  for (const id of [PARENT_ID, CHILD_ID]) {
+    assert.ok(archived.includes(id), 'archive cleanup received ' + id)
+    assert.ok(pinned.includes(id), 'pin cleanup received ' + id)
+  }
+})
+
+test('a child that could not be stopped is left out of the deleted announcement and cleanup', async () => {
+  plantSession(PARENT_ID)
+  plantSession(CHILD_ID)
+  const events = []
+  const archived = []
+  const pinned = []
+  const ctx = {
+    get(name) {
+      if (name === 'sessionPersistence') {
+        return {
+          open: async (id) => {
+            if (id === CHILD_ID) throw new Error('session is busy: another writer holds it')
+            return { close: async () => {} }
+          },
+          stat: async () => undefined,
+        }
+      }
+      if (name === 'workspaceRegistry') {
+        return {
+          list: () => [],
+          unarchiveSession: async (id) => { archived.push(id) },
+          unpinSession: async (id) => { pinned.push(id) },
+        }
+      }
+      return undefined
+    },
+    parallel: async (event, payload) => {
+      events.push({ event, sessionIds: [...payload.sessionIds] })
+      return []
+    },
+    logger: { warn: () => {} },
+  }
+
+  const result = await internals.deleteSession(ctx, PARENT_ID, { recycle: false, childSessionIds: [CHILD_ID] })
+
+  assert.equal(result.children[0].skipped, 'busy')
+  assert.deepEqual(events[1].sessionIds, [PARENT_ID], 'the busy child was not deleted, so it is not announced')
+  assert.ok(archived.includes(PARENT_ID))
+  assert.ok(pinned.includes(PARENT_ID))
+  assert.equal(archived.includes(CHILD_ID), false)
+  assert.equal(pinned.includes(CHILD_ID), false)
 })
 
 // --- the folder picker belongs to the host, not to this plugin ---------------
@@ -1570,4 +1705,48 @@ test('one failing session does not take the rest of the batch down', async () =>
   assert.equal(byId.get(good).ok, true, 'the healthy session still goes')
   assert.equal(byId.get(bad).ok, false, 'the stuck one reports failure')
   assert.equal(byId.get(bad).code, 'busy')
+})
+
+test('a batch stops every root first and announces each deleted root after the files go', async () => {
+  const first = 'session-0000000a-0000-4000-8000-0000000000a0'
+  const second = 'session-0000000b-0000-4000-8000-0000000000b0'
+  plantSession(first)
+  plantSession(second)
+  const events = []
+  const archived = []
+  const pinned = []
+  const ctx = {
+    get(name) {
+      if (name === 'sessionPersistence') {
+        return {
+          open: async () => ({ close: async () => {} }),
+          stat: async () => undefined,
+        }
+      }
+      if (name === 'workspaceRegistry') {
+        return {
+          list: () => [],
+          unarchiveSession: async (id) => { archived.push(id) },
+          unpinSession: async (id) => { pinned.push(id) },
+        }
+      }
+      return undefined
+    },
+    parallel: async (event, payload) => {
+      events.push({ event, sessionIds: [...payload.sessionIds] })
+      return []
+    },
+    logger: { warn: () => {} },
+  }
+
+  const results = await internals.deleteSessions(ctx, [first, second], { recycle: false })
+
+  assert.deepEqual(results.map((r) => r.ok), [true, true])
+  assert.equal(events[0].event, 'workspace/session-stop')
+  assert.deepEqual(new Set(events[0].sessionIds), new Set([first, second]))
+  const deleted = events.filter((e) => e.event === 'workspace/session-deleted')
+  assert.equal(deleted.length, 2, 'each root announces its own deletion')
+  assert.deepEqual(new Set(deleted.flatMap((e) => e.sessionIds)), new Set([first, second]))
+  assert.ok(archived.includes(first) && archived.includes(second))
+  assert.ok(pinned.includes(first) && pinned.includes(second))
 })

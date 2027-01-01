@@ -2619,7 +2619,7 @@ test('a placeholder string is interpolated locally, not by the host', async () =
   const kids = (modal.props.children ?? []).filter(Boolean)
   const section = kids.find((child) => child.props && child.props.key === 'children')
   assert.ok(section, 'the child list renders')
-  assert.equal(section.props.children[0].props.children, '这个对话有 2 个子会话（子代理），勾选的会一起删除。')
+  assert.equal(section.props.children[0].props.children, '这个对话有 2 个子会话（子代理 / 侧边对话），勾选的会一起删除。')
   assert.ok(row)
 })
 
